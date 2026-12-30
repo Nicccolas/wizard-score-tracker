@@ -11,16 +11,26 @@
   const MAX_PLAYERS = 8;
   const HISTORY_LIMIT = 100;
   const RECENT_LIMIT = 16;
-  const COLORS = ['#f6c453', '#5ec8f2', '#f27ca0', '#7ee08a', '#b794f6', '#f5a05a', '#4fd1c5', '#c9cdf2'];
+  // Player colors, assigned by seat in this fixed order. Validated as a categorical palette on the
+  // dark chart surface (#181d42): lightness band, chroma, colorblind separation and contrast all pass.
+  const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
   const DEFAULT_SETTINGS = { noEvenBids: false, base: 20, perTrick: 10, penalty: 10 };
-  const VS = '\uFE0E'; // text presentation selector so suits don't turn into emoji on iOS
-  const TRUMPS = [
-    { id: 'spades', sym: '♠' + VS, label: 'Spades' },
-    { id: 'hearts', sym: '♥' + VS, label: 'Hearts', red: true },
-    { id: 'diamonds', sym: '♦' + VS, label: 'Diamonds', red: true },
-    { id: 'clubs', sym: '♣' + VS, label: 'Clubs' },
-    { id: 'none', sym: 'NT', label: 'No trump' },
+  // Wizard suits. Each chip also carries a letter so suits never rely on color alone.
+  const SUITS = [
+    { id: 'giants', letter: 'G', label: 'Giants', color: '#d28e05', ink: '#ffffff' },
+    { id: 'dwarves', letter: 'D', label: 'Dwarves', color: '#dc3d3d', ink: '#ffffff' },
+    { id: 'humans', letter: 'H', label: 'Humans', color: '#2f6fe0', ink: '#ffffff' },
+    { id: 'elves', letter: 'E', label: 'Elves', color: '#26ad5b', ink: '#ffffff' },
   ];
+  // The flipped trump card can also be a Wizard (dealer picks a suit) or a Narr/Jester (no trump).
+  const TRUMPS = [
+    ...SUITS,
+    { id: 'wizard', letter: 'W', label: 'Wizard', color: '#e8e6f7', ink: '#1a1840', hint: 'Wizard turned up: the dealer picks the trump suit' },
+    { id: 'narr', letter: 'N', label: 'Narr', color: '#59608f', ink: '#ffffff', hint: 'Narr turned up: no trump this round' },
+  ];
+  // Final full round: every card is dealt, so nothing is turned up.
+  const NO_TRUMP = { id: 'none', letter: '–', label: 'No trump', color: 'transparent', ink: 'var(--muted)' };
+  const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif";
 
   const svg = (body) =>
     `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -56,7 +66,14 @@
   };
   const joinNames = (names) =>
     names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
-  const trumpById = (id) => TRUMPS.find((t) => t.id === id) || null;
+  const trumpById = (id) => TRUMPS.find((t) => t.id === id) || (id === 'none' ? NO_TRUMP : null);
+  /** Human-readable trump, e.g. "Wizard → Elves". */
+  const trumpText = (id, suitId) => {
+    const t = trumpById(id);
+    if (!t) return '';
+    const s = id === 'wizard' ? trumpById(suitId) : null;
+    return s ? `${t.label} → ${s.label}` : t.label;
+  };
   const safeColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(c) ? c : COLORS[0]);
 
   // ===========================================================================
@@ -132,7 +149,7 @@
       id: uid(),
       createdAt: Date.now(),
       finishedAt: null,
-      players: players.map((p) => ({ name: p.name, color: p.color })),
+      players: players.map((p, i) => ({ name: p.name, color: COLORS[i % COLORS.length] })),
       firstDealer,
       totalRounds,
       settings: { ...DEFAULT_SETTINGS, ...settings },
@@ -152,6 +169,7 @@
       bids: Array(N).fill(null),
       tricks: Array(N).fill(null),
       trump: isNoTrumpRound(g, r) ? 'none' : null,
+      trumpSuit: null, // suit the dealer picked when a Wizard was turned up
       active: bidOrder(g, r)[0],
       auto: null, // index of a player whose tricks were filled in automatically
     };
@@ -246,7 +264,7 @@
     const d = g.draft;
     const n = g.rounds.length + 1;
     if (d.tricks.some((t) => t === null) || sum(d.tricks) !== n) return;
-    g.rounds.push({ bids: [...d.bids], tricks: [...d.tricks], trump: d.trump });
+    g.rounds.push({ bids: [...d.bids], tricks: [...d.tricks], trump: d.trump, trumpSuit: d.trump === 'wizard' ? d.trumpSuit ?? null : null });
     if (g.rounds.length >= g.totalRounds) {
       g.finishedAt = Date.now();
       g.draft = null;
@@ -263,7 +281,15 @@
     const g = store.current;
     const last = g.rounds.pop();
     g.finishedAt = null;
-    g.draft = { phase: 'tricks', bids: [...last.bids], tricks: [...last.tricks], trump: last.trump ?? null, active: -1, auto: null };
+    g.draft = {
+      phase: 'tricks',
+      bids: [...last.bids],
+      tricks: [...last.tricks],
+      trump: last.trump ?? null,
+      trumpSuit: last.trumpSuit ?? null,
+      active: -1,
+      auto: null,
+    };
   }
 
   // ===========================================================================
@@ -272,17 +298,28 @@
   const validGame = (g) =>
     !!g && Array.isArray(g.players) && g.players.length >= MIN_PLAYERS && Array.isArray(g.rounds) && !!g.settings;
 
+  /**
+   * Bring saved games up to date: colors always follow seat order (this also upgrades the older
+   * palette), and a round in progress drops trump values from the old card-suit version.
+   */
+  function recolor(g) {
+    g.players.forEach((p, i) => (p.color = COLORS[i % COLORS.length]));
+    if (g.draft && !trumpById(g.draft.trump)) g.draft.trump = null;
+    if (g.draft && !SUITS.some((s) => s.id === g.draft.trumpSuit)) g.draft.trumpSuit = null;
+    return g;
+  }
+
   function load() {
     const empty = { current: null, history: [], recentNames: [] };
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return empty;
       const data = JSON.parse(raw);
-      const current = validGame(data.current) ? data.current : null;
+      const current = validGame(data.current) ? recolor(data.current) : null;
       if (current && !current.finishedAt && !current.draft) current.draft = newDraft(current);
       return {
         current,
-        history: Array.isArray(data.history) ? data.history.filter((h) => validGame(h) && h.finishedAt) : [],
+        history: Array.isArray(data.history) ? data.history.filter((h) => validGame(h) && h.finishedAt).map(recolor) : [],
         recentNames: Array.isArray(data.recentNames) ? data.recentNames.filter((n) => typeof n === 'string') : [],
       };
     } catch (err) {
@@ -344,20 +381,16 @@
   // ===========================================================================
   // Setup screen state
   // ===========================================================================
-  function nextColor(rows) {
-    return COLORS.find((c) => !rows.some((r) => r.color === c)) || COLORS[rows.length % COLORS.length];
-  }
-
   function blankSetup() {
     const rows = [];
-    for (let i = 0; i < 3; i++) rows.push({ name: '', color: nextColor(rows) });
+    for (let i = 0; i < 3; i++) rows.push({ name: '' });
     return { rows, dealer: 0, rounds: null, settings: { ...DEFAULT_SETTINGS }, showScoring: false, error: '' };
   }
 
   function setupFromGame(g) {
     const N = g.players.length;
     return {
-      rows: g.players.map((p) => ({ name: p.name, color: p.color })),
+      rows: g.players.map((p) => ({ name: p.name })),
       dealer: (g.firstDealer + 1) % N,
       rounds: g.totalRounds >= maxRounds(N) ? null : g.totalRounds,
       settings: { ...g.settings },
@@ -367,10 +400,13 @@
   }
 
   const namedRows = (s) => s.rows.filter((r) => r.name.trim());
+  /** The color a setup row will get in the game: seat order among named rows (blank rows are skipped). */
+  const setupDotColor = (s, i) =>
+    s.rows[i].name.trim() ? COLORS[s.rows.slice(0, i).filter((r) => r.name.trim()).length % COLORS.length] : 'var(--border)';
   const setupCount = (s) => Math.max(MIN_PLAYERS, namedRows(s).length);
 
   function buildGameFromSetup(s) {
-    const players = s.rows.map((r, i) => ({ name: r.name.trim(), color: r.color, row: i })).filter((p) => p.name);
+    const players = s.rows.map((r, i) => ({ name: r.name.trim(), row: i })).filter((p) => p.name);
     if (players.length < MIN_PLAYERS) return 'Add at least 2 players.';
     if (players.length > MAX_PLAYERS) return `Wizard supports up to ${MAX_PLAYERS} players here.`;
     const lower = players.map((p) => p.name.toLowerCase());
@@ -438,14 +474,45 @@
     s.base === DEFAULT_SETTINGS.base && s.perTrick === DEFAULT_SETTINGS.perTrick && s.penalty === DEFAULT_SETTINGS.penalty;
   const scoringSummary = (s) => `${s.base} + ${s.perTrick}/trick · −${s.penalty}/trick off`;
 
-  function trumpChips(selected, action) {
+  function trumpChips(list, selected, action, label, small = false) {
     return `
-      <div class="trumps" role="group" aria-label="Trump suit">
-        ${TRUMPS.map(
-          (t) => `<button class="trump ${t.red ? 'red' : ''} ${t.id === 'none' ? 'nt' : ''} ${selected === t.id ? 'on' : ''}"
-            data-action="${action}" data-id="${t.id}" aria-pressed="${selected === t.id}" title="${t.label}" aria-label="${t.label}">${t.sym}</button>`
-        ).join('')}
+      <div class="trumps" role="group" aria-label="${label}">
+        ${list
+          .map((t) => {
+            const on = selected === t.id;
+            return `<button class="trump ${small ? 'sm' : ''} ${on ? 'on' : ''} ${selected && !on ? 'dim' : ''}"
+              style="--tc:${t.color};--ti:${t.ink}" data-action="${action}" data-id="${t.id}"
+              aria-pressed="${on}" title="${t.hint || t.label}" aria-label="${t.label}">${t.letter}</button>`;
+          })
+          .join('')}
       </div>`;
+  }
+
+  /**
+   * Trump picker: the four suits plus W (Wizard) and N (Narr). Picking W reveals a second row
+   * for the suit the dealer chose. Returns the main row and the optional follow-up row separately.
+   */
+  function trumpPicker(trump, trumpSuit, action, suitAction) {
+    return {
+      main: trumpChips(TRUMPS, trump, action, 'Trump'),
+      sub:
+        trump === 'wizard'
+          ? `<div class="trump-sub">
+              <span class="muted small">Dealer chose</span>
+              ${trumpChips(SUITS, trumpSuit, suitAction, 'Suit the dealer chose', true)}
+            </div>`
+          : '',
+    };
+  }
+
+  /** Small read-only trump chip for the scoreboard. A Wizard takes the color of the suit the dealer chose. */
+  function miniTrump(id, suitId) {
+    const t = trumpById(id);
+    if (!t) return '';
+    const s = id === 'wizard' ? trumpById(suitId) : null;
+    const look = s || t;
+    return `<span class="mini-trump ${id === 'none' ? 'none' : ''}" style="--tc:${look.color};--ti:${look.ink}"
+      title="${esc(trumpText(id, suitId))}" aria-label="Trump: ${esc(trumpText(id, suitId))}">${t.letter}</span>`;
   }
 
   function scoreChips(g) {
@@ -538,7 +605,7 @@
       .map(
         (row, i) => `
         <div class="setup-row">
-          <span class="dot" style="--c:${safeColor(row.color)}"></span>
+          <span class="dot" style="--c:${setupDotColor(s, i)}"></span>
           <input class="input" type="text" value="${esc(row.name)}" placeholder="Player ${i + 1}" maxlength="20"
             data-field="name" data-i="${i}" autocomplete="off" autocapitalize="words" spellcheck="false"
             enterkeyhint="${i < last ? 'next' : 'done'}" aria-label="Player ${i + 1} name">
@@ -599,7 +666,16 @@
       ? 'Final results'
       : `Round ${g.rounds.length + 1} <span class="muted">/ ${g.totalRounds}</span>`;
     const body =
-      ui.tab === 'scores' ? renderScoreboard(g, { editable: true }) : finished ? renderResults(g, {}) : renderRound(g);
+      ui.tab === 'scores'
+        ? renderScoreboard(g, { editable: true })
+        : ui.tab === 'graph'
+          ? renderGraph(g, {})
+          : finished
+            ? renderResults(g, {})
+            : renderRound(g);
+    const tab = (id, label, on) =>
+      `<button class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-action="tab" data-tab="${id}">${label}</button>`;
+    const onRound = ui.tab !== 'scores' && ui.tab !== 'graph';
     return `
       <header class="topbar">
         <button class="icon-btn" data-action="home" aria-label="Home" title="Home">${ICON.home}</button>
@@ -607,8 +683,9 @@
         <button class="icon-btn" data-action="menu" aria-label="Game menu" title="Menu">${ICON.more}</button>
       </header>
       <nav class="tabs" role="tablist">
-        <button class="tab ${ui.tab !== 'scores' ? 'on' : ''}" role="tab" aria-selected="${ui.tab !== 'scores'}" data-action="tab" data-tab="round">${finished ? 'Results' : 'Round'}</button>
-        <button class="tab ${ui.tab === 'scores' ? 'on' : ''}" role="tab" aria-selected="${ui.tab === 'scores'}" data-action="tab" data-tab="scores">Scoreboard</button>
+        ${tab('round', finished ? 'Results' : 'Round', onRound)}
+        ${tab('scores', 'Scoreboard', ui.tab === 'scores')}
+        ${tab('graph', 'Graph', ui.tab === 'graph')}
       </nav>
       ${body}`;
   }
@@ -629,6 +706,7 @@
     const evenViolation = g.settings.noEvenBids && missingBids === 0 && bidSum === n;
     const forbidden = forbiddenBid(g);
     const noTrump = isNoTrumpRound(g, r);
+    const picker = trumpPicker(d.trump, d.trumpSuit, 'trump', 'trump-suit');
 
     // --- Round info
     const info = `
@@ -640,10 +718,13 @@
             <div class="muted small">${esc(g.players[order[0]].name)} bids first and leads</div>
           </div>
         </div>
-        <div class="ri-trump">
-          <span class="muted small">Trump</span>
-          ${noTrump ? '<span class="pill">None · every card is dealt</span>' : trumpChips(d.trump, 'trump')}
-        </div>
+        ${noTrump
+          ? '<div class="ri-trump"><span class="muted small">Trump</span><span class="pill">None · every card is dealt</span></div>'
+          : `<div class="ri-trump">
+              <div class="trump-caption"><span class="muted small">Trump</span><b class="small">${trumpById(d.trump) ? esc(trumpById(d.trump).label) : '&nbsp;'}</b></div>
+              ${picker.main}
+            </div>
+            ${picker.sub}`}
       </section>`;
 
     // --- Players
@@ -715,7 +796,7 @@
       pad = `
         <div class="pad" style="--cols:${cols}">
           <div class="pad-label">
-            ${isBid ? 'Bid for' : 'Tricks won by'} <b style="color:${safeColor(p.color)}">${esc(p.name)}</b>
+            ${isBid ? 'Bid for' : 'Tricks won by'} <span class="pad-name"><i class="dot" style="--c:${safeColor(p.color)}"></i><b>${esc(p.name)}</b></span>
             ${isBid ? '' : `<span class="muted">· bid ${d.bids[d.active]}</span>`}
           </div>
           <div class="pad-grid">
@@ -779,10 +860,10 @@
 
     const body = rows
       .map((row, r) => {
-        const t = trumpById(g.rounds[r].trump);
+        const rd = g.rounds[r];
         return `
         <tr class="${editable ? 'editable' : ''}" ${editable ? `data-action="edit-round" data-r="${r}" title="Edit round ${r + 1}"` : ''}>
-          <th class="rd" scope="row"><div>${r + 1}</div>${t ? `<div class="rd-trump ${t.red ? 'red' : ''}" title="${t.label}">${t.sym}</div>` : ''}</th>
+          <th class="rd" scope="row"><div>${r + 1}</div>${miniTrump(rd.trump, rd.trumpSuit)}</th>
           ${row
             .map(
               (c) => `
@@ -886,8 +967,243 @@
         <button class="icon-btn" data-action="delete-past" data-id="${esc(g.id)}" aria-label="Delete game" title="Delete game">${ICON.trash}</button>
       </header>
       ${renderResults(g, { past: true })}
+      ${renderGraph(g, { past: true })}
       <h2 class="section-title">Scoreboard</h2>
       ${renderScoreboard(g, { editable: false })}`;
+  }
+
+  // ===========================================================================
+  // Graph: each player's running total after every round
+  // ===========================================================================
+  const canHover = () => !!(window.matchMedia && window.matchMedia('(hover: hover)').matches);
+
+  /** Card shell; the SVG itself is built by mountChart() once the container has a measurable width. */
+  function renderGraph(g, { past = false }) {
+    const R = g.rounds.length;
+    return `
+      <section class="card chart-card">
+        <div class="chart-head">
+          <h2>Points by round</h2>
+          ${R ? `<span class="muted small">${canHover() ? 'Hover' : 'Tap or drag'} to see a round</span>` : ''}
+        </div>
+        <div class="chart-mount" data-chart data-id="${esc(g.id)}"></div>
+        ${
+          R
+            ? `<p class="muted small center chart-note">${
+                past
+                  ? 'Exact numbers are in the scoreboard below.'
+                  : 'Exact numbers are on the <button class="link" data-action="tab" data-tab="scores">Scoreboard</button>.'
+              }</p>`
+            : ''
+        }
+      </section>`;
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  // Chart chrome stepped for the #181d42 card surface: hairline grid one step off the surface,
+  // a stronger zero baseline, secondary ink for ticks.
+  const CHART = { surface: '#181d42', grid: '#272e60', baseline: '#4b5394', crosshair: '#9aa1cf' };
+  let chartPick = { id: null, round: null }; // inspected round; survives re-renders and resizes
+  let measureCtx = null;
+
+  function textWidth(str, font) {
+    measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
+    measureCtx.font = font;
+    return measureCtx.measureText(str).width;
+  }
+  function svgEl(tag, attrs, parent) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(el);
+    return el;
+  }
+  function htmlEl(tag, cls, parent, text) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text; // names are user input: never via innerHTML
+    if (parent) parent.appendChild(el);
+    return el;
+  }
+  function niceStep(span, target) {
+    const raw = span / target;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const n = raw / mag;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+  }
+  const truncate = (str, n) => (str.length > n ? `${str.slice(0, n - 1)}…` : str);
+
+  function mountCharts() {
+    $app.querySelectorAll('[data-chart]').forEach((el) => {
+      const g = findGame(el.dataset.id);
+      if (g) mountChart(el, g);
+    });
+  }
+
+  function mountChart(el, g) {
+    el.replaceChildren();
+    const { rows } = tally(g);
+    const R = rows.length;
+    if (!R) {
+      htmlEl('p', 'muted center chart-empty', el, 'The graph appears once the first round is scored.');
+      return;
+    }
+    const series = g.players.map((p, i) => ({
+      name: p.name,
+      color: safeColor(p.color),
+      values: [0, ...rows.map((row) => row[i].total)], // index 0 = start of the game
+      deltas: [0, ...rows.map((row) => row[i].delta)],
+    }));
+
+    // Legend: line key + name + current total, ordered by standing (each color stays with its player).
+    const legend = htmlEl('ul', 'legend', el);
+    legend.setAttribute('aria-label', 'Players and current totals');
+    [...series]
+      .sort((a, b) => b.values[R] - a.values[R])
+      .forEach((s) => {
+        const li = htmlEl('li', '', legend);
+        htmlEl('span', 'line-key', li).style.setProperty('--c', s.color);
+        htmlEl('span', 'legend-name', li, s.name);
+        htmlEl('b', 'legend-val', li, fmtScore(s.values[R]));
+      });
+
+    // --- Scales
+    const W = Math.max(260, Math.floor(el.clientWidth));
+    const plotH = clamp(Math.round(W * 0.58), 190, 340);
+    const top = 12;
+    const bottom = 28; // x-axis band is part of the chart height
+    const all = series.flatMap((s) => s.values);
+    let lo = Math.min(0, ...all);
+    let hi = Math.max(0, ...all);
+    if (hi === lo) hi = lo + 10;
+    const step = niceStep(hi - lo, 5);
+    lo = Math.floor(lo / step) * step;
+    hi = Math.ceil(hi / step) * step;
+    const ticks = [];
+    for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Math.round(v));
+    const tickFont = `11px ${FONT}`;
+    const left = Math.ceil(Math.max(...ticks.map((t) => textWidth(fmtScore(t), tickFont)))) + 12;
+    const y = (v) => top + ((hi - v) / (hi - lo)) * plotH;
+
+    // Direct labels at the line ends: only for <= 4 players, and only when the ends sit well apart
+    // (colliding labels fall back to the legend + tooltip rather than being nudged off their lines).
+    const labelFont = `600 12px ${FONT}`;
+    let labels = null;
+    if (series.length <= 4) {
+      const ends = series.map((s) => ({ y: y(s.values[R]), text: truncate(s.name, 10) })).sort((a, b) => a.y - b.y);
+      if (ends.every((e, k) => k === 0 || e.y - ends[k - 1].y >= 15)) labels = ends;
+    }
+    const right = labels ? Math.ceil(Math.max(...labels.map((l) => textWidth(l.text, labelFont)))) + 18 : 12;
+    const plotW = W - left - right;
+    const x = (i) => left + (i / R) * plotW;
+    const H = top + plotH + bottom;
+
+    // --- Static layer
+    const wrap = htmlEl('div', 'chart', el);
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'group');
+    wrap.setAttribute(
+      'aria-label',
+      `Line graph of each player's points after every round, ${plural(R, 'round')}. Use the left and right arrow keys to read a round.`
+    );
+    const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true' }, wrap);
+
+    ticks.forEach((t) => {
+      const yy = Math.round(y(t)) + 0.5;
+      svgEl('line', { x1: left, x2: W - right, y1: yy, y2: yy, stroke: t === 0 ? CHART.baseline : CHART.grid, 'stroke-width': 1 }, svg);
+      svgEl('text', { x: left - 8, y: yy + 4, 'text-anchor': 'end', class: 'tick' }, svg).textContent = fmtScore(t);
+    });
+    const xStep = [1, 2, 5, 10, 20].find((s) => (plotW / R) * s >= 26) || 20;
+    const xTicks = [];
+    for (let i = xStep; i <= R; i += xStep) xTicks.push(i);
+    const lastTick = xTicks[xTicks.length - 1] || 0;
+    if (lastTick !== R && (R - lastTick) * (plotW / R) >= 22) xTicks.push(R);
+    xTicks.forEach((i) => {
+      svgEl('text', { x: x(i), y: top + plotH + 19, 'text-anchor': 'middle', class: 'tick' }, svg).textContent = i;
+    });
+
+    series.forEach((s) => {
+      const d = s.values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+      svgEl('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+    });
+    // End markers: 8px fill with a 2px surface ring so overlapping ends stay legible.
+    series.forEach((s) => {
+      svgEl('circle', { cx: x(R), cy: y(s.values[R]), r: 5, fill: s.color, stroke: CHART.surface, 'stroke-width': 2 }, svg);
+    });
+    if (labels) {
+      labels.forEach((l) => {
+        svgEl('text', { x: x(R) + 10, y: l.y + 4, class: 'end-label' }, svg).textContent = l.text;
+      });
+    }
+
+    // --- Hover layer: a crosshair that snaps to the nearest round + one tooltip listing every player
+    const hover = svgEl('g', { visibility: 'hidden' }, svg);
+    const cross = svgEl('line', { y1: top, y2: top + plotH, stroke: CHART.crosshair, 'stroke-width': 1, 'stroke-opacity': 0.7 }, hover);
+    const dots = series.map((s) => svgEl('circle', { r: 5, fill: s.color, stroke: CHART.surface, 'stroke-width': 2 }, hover));
+    const hit = svgEl('rect', { x: 0, y: 0, width: W, height: H, fill: 'transparent', 'pointer-events': 'all', class: 'hit' }, svg);
+    const tip = htmlEl('div', 'chart-tip', wrap);
+    tip.setAttribute('aria-live', 'polite');
+    tip.hidden = true;
+
+    function show(i) {
+      chartPick = { id: g.id, round: i };
+      if (i == null) {
+        hover.setAttribute('visibility', 'hidden');
+        tip.hidden = true;
+        return;
+      }
+      const xx = x(i);
+      cross.setAttribute('x1', xx);
+      cross.setAttribute('x2', xx);
+      dots.forEach((dot, k) => {
+        dot.setAttribute('cx', xx);
+        dot.setAttribute('cy', y(series[k].values[i]));
+      });
+      hover.setAttribute('visibility', 'visible');
+
+      tip.replaceChildren();
+      htmlEl('div', 'tip-head', tip, `After round ${i}`);
+      series
+        .map((s) => ({ s, v: s.values[i], d: s.deltas[i] }))
+        .sort((a, b) => b.v - a.v)
+        .forEach(({ s, v, d }) => {
+          htmlEl('span', 'line-key', tip).style.setProperty('--c', s.color);
+          htmlEl('b', 'tip-val', tip, fmtScore(v)); // value leads, name follows
+          htmlEl('span', 'tip-name', tip, s.name);
+          htmlEl('span', 'tip-delta', tip, fmtDelta(d));
+        });
+      tip.hidden = false;
+      const tw = tip.offsetWidth;
+      const pos = xx + 14 + tw <= W ? xx + 14 : xx - 14 - tw >= 0 ? xx - 14 - tw : clamp(xx - tw / 2, 0, W - tw);
+      tip.style.left = `${pos}px`;
+      tip.style.top = `${top}px`;
+    }
+
+    const roundAt = (clientX) => {
+      const box = svg.getBoundingClientRect();
+      return clamp(Math.round(((clientX - box.left - left) / plotW) * R), 1, R);
+    };
+    hit.addEventListener('pointerdown', (e) => show(roundAt(e.clientX)));
+    hit.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' || e.buttons) show(roundAt(e.clientX));
+    });
+    hit.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') show(null); // on touch the readout stays after lifting the finger
+    });
+    wrap.addEventListener('focus', () => {
+      if (chartPick.id !== g.id || chartPick.round == null) show(R);
+    });
+    wrap.addEventListener('keydown', (e) => {
+      const cur = chartPick.id === g.id ? chartPick.round : null;
+      if (e.key === 'ArrowRight') show(clamp((cur ?? 0) + 1, 1, R));
+      else if (e.key === 'ArrowLeft') show(clamp((cur ?? R + 1) - 1, 1, R));
+      else if (e.key === 'Home') show(1);
+      else if (e.key === 'End') show(R);
+      else if (e.key === 'Escape') show(null);
+      else return;
+      e.preventDefault();
+    });
+
+    if (chartPick.id === g.id && chartPick.round != null && chartPick.round <= R) show(chartPick.round);
   }
 
   // ===========================================================================
@@ -993,7 +1309,10 @@
          <span class="${ok ? 'good' : 'bad'}">${ok ? 'Adds up ✓' : took < n ? `${n - took} missing` : `${took - n} too many`}</span>
        </div>
        ${evenWarn ? '<p class="warn small">Note: these bids add up to the cards dealt (not allowed under "no even bids").</p>' : ''}
-       ${isNoTrumpRound(g, m.r) ? '' : `<div class="field"><span class="field-label">Trump</span>${trumpChips(m.trump, 'edit-trump')}</div>`}`,
+       ${isNoTrumpRound(g, m.r) ? '' : (() => {
+         const picker = trumpPicker(m.trump, m.trumpSuit, 'edit-trump', 'edit-trump-suit');
+         return `<div class="field trump-field"><span class="field-label">Trump</span>${picker.main}</div>${picker.sub}`;
+       })()}`,
       `<button class="btn ghost" data-action="modal-close">Cancel</button>
        <button class="btn primary grow" data-action="edit-save" ${ok ? '' : 'disabled'}>Save changes</button>`
     );
@@ -1038,11 +1357,11 @@
       `<h3>Each round</h3>
        <ol class="help-list">
          <li><b>Bids.</b> Tap a number for each player. The list runs in bidding order, starting left of the dealer; the dealer bids last.</li>
-         <li><b>Play.</b> When every bid is in, tap <i>play the round</i>. You can also tap the trump suit so nobody forgets it.</li>
+         <li><b>Play.</b> When every bid is in, tap <i>play the round</i>. You can also mark the trump so nobody forgets it: <b>G</b>iants, <b>D</b>warves, <b>H</b>umans or <b>E</b>lves, <b>W</b> if a Wizard was turned up (then tap the suit the dealer chose), or <b>N</b> if a Narr was turned up (no trump).</li>
          <li><b>Tricks.</b> After the last trick, enter how many tricks each player won. The player's bid has a green ring, and the last player is filled in for you.</li>
          <li><b>Score.</b> Check the points and tap <i>Score round</i>.</li>
        </ol>
-       <p class="muted small">Made a mistake? On the Scoreboard tab, tap any round to fix it, or use ⋯ → Undo last round. Everything saves automatically. On a computer you can type numbers, and use ↑/↓ and Enter.</p>
+       <p class="muted small">Made a mistake? On the Scoreboard tab, tap any round to fix it, or use ⋯ → Undo last round. The Graph tab shows everyone's points over the game. Everything saves automatically. On a computer you can type numbers, and use ↑/↓ and Enter.</p>
        <h3>Scoring${isDefaultScoring(s) ? '' : ' (this game)'}</h3>
        <ul class="help-list">
          <li>Exact bid: <b>${s.base}</b> points + <b>${s.perTrick}</b> per trick won.</li>
@@ -1088,7 +1407,9 @@
         html = renderHome();
     }
     $app.innerHTML = html;
-    $app.className = `view-${ui.view} ${ui.view === 'past' || (ui.view === 'game' && ui.tab === 'scores') ? 'wide' : ''}`;
+    const wide = ui.view === 'past' || (ui.view === 'game' && (ui.tab === 'scores' || ui.tab === 'graph'));
+    $app.className = `view-${ui.view} ${wide ? 'wide' : ''}`;
+    mountCharts();
 
     const newTw = $app.querySelector('.table-wrap');
     if (newTw && twScroll) [newTw.scrollLeft, newTw.scrollTop] = twScroll;
@@ -1130,6 +1451,9 @@
 
   function refreshSetupDerived() {
     // Update parts that depend on typed names without re-rendering the inputs (keeps focus/keyboard).
+    document.querySelectorAll('.setup-row .dot').forEach((dot, i) => {
+      if (ui.setup.rows[i]) dot.style.setProperty('--c', setupDotColor(ui.setup, i));
+    });
     const rb = document.getElementById('rounds-box');
     if (rb) rb.innerHTML = setupRoundsHTML(ui.setup);
     const rc = document.getElementById('recent-box');
@@ -1268,7 +1592,7 @@
     'setup-add'() {
       const s = ui.setup;
       if (s.rows.length >= MAX_PLAYERS) return;
-      s.rows.push({ name: '', color: nextColor(s.rows) });
+      s.rows.push({ name: '' });
       ui.focusAfter = `[data-field="name"][data-i="${s.rows.length - 1}"]`;
     },
     'setup-remove'(el) {
@@ -1304,7 +1628,7 @@
       const name = el.dataset.name;
       const empty = s.rows.find((r) => !r.name.trim());
       if (empty) empty.name = name;
-      else if (s.rows.length < MAX_PLAYERS) s.rows.push({ name, color: nextColor(s.rows) });
+      else if (s.rows.length < MAX_PLAYERS) s.rows.push({ name });
       else toast(`Up to ${MAX_PLAYERS} players`);
     },
     'setup-step'(el) {
@@ -1360,6 +1684,11 @@
     trump(el) {
       const d = store.current.draft;
       d.trump = d.trump === el.dataset.id ? null : el.dataset.id;
+      if (d.trump !== 'wizard') d.trumpSuit = null;
+    },
+    'trump-suit'(el) {
+      const d = store.current.draft;
+      d.trumpSuit = d.trumpSuit === el.dataset.id ? null : el.dataset.id;
     },
     'start-play'() {
       startPlay();
@@ -1379,7 +1708,7 @@
       const g = store.current;
       const r = num(el, 'r');
       const rd = g.rounds[r];
-      ui.modal = { type: 'edit-round', r, bids: [...rd.bids], tricks: [...rd.tricks], trump: rd.trump ?? null };
+      ui.modal = { type: 'edit-round', r, bids: [...rd.bids], tricks: [...rd.tricks], trump: rd.trump ?? null, trumpSuit: rd.trumpSuit ?? null };
     },
     'edit-step'(el) {
       const m = ui.modal;
@@ -1390,12 +1719,17 @@
     'edit-trump'(el) {
       const m = ui.modal;
       m.trump = m.trump === el.dataset.id ? null : el.dataset.id;
+      if (m.trump !== 'wizard') m.trumpSuit = null;
+    },
+    'edit-trump-suit'(el) {
+      const m = ui.modal;
+      m.trumpSuit = m.trumpSuit === el.dataset.id ? null : el.dataset.id;
     },
     'edit-save'() {
       const g = store.current;
       const m = ui.modal;
       if (sum(m.tricks) !== m.r + 1) return;
-      g.rounds[m.r] = { bids: [...m.bids], tricks: [...m.tricks], trump: m.trump };
+      g.rounds[m.r] = { bids: [...m.bids], tricks: [...m.tricks], trump: m.trump, trumpSuit: m.trump === 'wizard' ? m.trumpSuit : null };
       ui.modal = null;
       toast(`Round ${m.r + 1} updated · ${leaderText(g)}`);
     },
@@ -1609,6 +1943,15 @@
   });
 
   document.addEventListener('visibilitychange', syncWakeLock);
+
+  // The graph is drawn at the container's pixel width, so redraw it when that changes.
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if ($app.querySelector('[data-chart]')) mountCharts();
+    }, 120);
+  });
 
   // Other tabs/windows editing the same data: pick up their changes.
   window.addEventListener('storage', (e) => {

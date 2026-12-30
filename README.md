@@ -17,8 +17,9 @@ Saved games stay in the browser they were played in. Each browser and device kee
 - **Bidding:** a number pad goes through the players in bidding order (left of the dealer first, dealer last). A running total shows whether the table is over- or underbid.
 - **Optional "no even bids" rule:** the dealer can't make the total bids equal the number of cards. The bid that isn't allowed is greyed out.
 - **Tricks:** each player's bid is ringed on the pad, numbers that can't happen are dimmed, and the last player's tricks are filled in automatically. The round can only be scored once the tricks add up.
-- **Trump reminder:** tap the trump suit for the round (the final full round automatically has no trump).
-- **Scoreboard:** shows every round's running total, bid/took and points, with the leader highlighted. Tap any round to fix it and all totals are recalculated.
+- **Trump reminder:** mark the round's trump. The options are the four Wizard suits, each a colored chip with a letter: **G**iants (yellow), **D**warves (red), **H**umans (blue) and **E**lves (green). There's also **W** for a Wizard turned up (you then pick the suit the dealer chose) and **N** for a Narr turned up (no trump). The final full round automatically has no trump.
+- **Scoreboard:** shows every round's running total, bid/took, points and trump, with the leader highlighted. Tap any round to fix it and all totals are recalculated.
+- **Graph:** a line graph of each player's running total after every round. Tap or drag on a phone, hover on a computer, or use the arrow keys to see everyone's score after a given round. Finished games in history show the graph too.
 - **Undo:** reopen the last round, end a game early, or abandon it.
 - **Results:** winner (ties handled), final standings, bid accuracy, best round, best streak, rematch (the first dealer moves one seat), and sharing or copying the results.
 - **History:** finished games are kept on the home screen.
